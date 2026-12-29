@@ -150,17 +150,74 @@ function resize(){
 }
 const flipButton=document.querySelector('#flip');
 let stunt=null,nextJump=3.6,sequence=0,spinTime=0;
+let pointer=null, suppressClick=false, manualYaw=null, hold=0;
+function turnTo(yaw){
+  manualYaw=yaw;
+  hold=5;
+  request();
+}
+function bindRotation(){
+  stage.addEventListener('pointerdown',event=>{
+    if(!event.isPrimary||event.button!==0||pointer)return;
+    suppressClick=false;
+    pointer={id:event.pointerId,x:event.clientX,yaw:root.rotation.y};
+    stage.setPointerCapture(event.pointerId);
+  });
+  stage.addEventListener('pointermove',event=>{
+    if(event.pointerId!==pointer?.id)return;
+    const dx=event.clientX-pointer.x;
+    if(!suppressClick&&Math.abs(dx)<6)return;
+    suppressClick=true;
+    stage.classList.add('dragging');
+    turnTo(pointer.yaw+dx*2*Math.PI/stage.clientWidth);
+  });
+  function release(event){
+    if(event.pointerId!==pointer?.id)return;
+    if(event.type==='pointerup'&&event.pointerType==='touch'&&!suppressClick){
+      suppressClick=true;
+      setMode(!open);
+    }
+    pointer=null;
+    stage.classList.remove('dragging');
+    last=0;request();
+  }
+  for(const type of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(type,release);
+  stage.addEventListener('click',event=>{
+    if(!suppressClick||event.detail===0)setMode(!open);
+    suppressClick=false;
+  });
+  stage.addEventListener('keydown',event=>{
+    if(!['ArrowLeft','ArrowRight','Home'].includes(event.key))return;
+    event.preventDefault();
+    if(event.key==='Home'){manualYaw=null;request();return}
+    turnTo((manualYaw??root.rotation.y)+(event.key==='ArrowRight'?1:-1)*Math.PI/12);
+  });
+}
+function viewYaw(auto,dt){
+  if(manualYaw===null)return auto;
+  if(!pointer&&!paused&&!open){
+    hold-=dt;
+    if(hold<=0){
+      const delta=auto-manualYaw;
+      const arc=Math.atan2(Math.sin(delta),Math.cos(delta));
+      if(Math.abs(arc)<.003){manualYaw=null;return auto}
+      manualYaw+=arc*(1-Math.exp(-5*dt));
+    }
+  }
+  return manualYaw;
+}
+
 function launch(flip){
   stunt={age:0,flip,duration:flip?1.23:.74};
   flipButton.disabled=true;
 }
 function pose(dt,e){
   const idle=1-e;
-  if(!motion.matches&&!paused&&!open&&!stunt&&e===0&&time>=nextJump)launch(sequence++%2===1);
+  if(!pointer&&manualYaw===null&&!motion.matches&&!paused&&!open&&!stunt&&e===0&&time>=nextJump)launch(sequence++%2===1);
   let lift=0,roll=0,compression=0,wide=0,tuck=0;
   if(stunt){
     const {duration,flip}=stunt;
-    if(!paused)stunt.age+=dt;
+    if(!paused&&!pointer)stunt.age+=dt;
     const t=stunt.age, start=.45, end=start+duration;
     const u=T.MathUtils.clamp((t-start)/duration,0,1);
     const air=4*u*(1-u);
@@ -174,7 +231,7 @@ function pose(dt,e){
   }
   const spin=T.MathUtils.smootherstep(spinTime%17,9,12.4);
   const yaw=(-.51+.13*Math.sin(time*.86))*(1+.54*wide)+(spin-Math.round(spin))*Math.PI*2;
-  root.rotation.set(roll,yaw*idle-.22*e,0,'YXZ');
+  root.rotation.set(roll,viewYaw(yaw*idle-.22*e,dt),0,'YXZ');
   root.position.y=lift-compression;
   head.position.set(0,5+14*e-.32*compression,3.5);
   head.rotation.y=idle*(1-wide)*(.28*Math.sin(time*1.21)+.13*Math.sin(time*2.2));
@@ -198,7 +255,7 @@ function pose(dt,e){
 function draw(now){
   frame=0;
   const dt=last?Math.min(.06,(now-last)/1000):0;last=now;
-  if(!paused&&!open&&amount===0){
+  if(!pointer&&!paused&&!open&&amount===0&&manualYaw===null){
     time+=dt;
     if(!stunt)spinTime+=dt;
   }
@@ -222,11 +279,12 @@ function draw(now){
 }
 function setMode(value){
   open=value;
+  if(!value)hold=0;
   if(value&&paused&&stunt){stunt=null;nextJump=time+4}
   flipButton.disabled=value||paused||motion.matches||amount>0;
   stage.setAttribute('aria-pressed',String(open));
   stage.setAttribute('aria-label',open?'Reassemble robot':'Show robot components');
-  caption.textContent=open?'Illustrative Pi 5 and motors · Click to reassemble':'Click the robot to explore its parts';
+  caption.textContent=open?'Drag to rotate · Click to reassemble · Illustrative Pi 5 and motors':'Drag to rotate · Click to explore';
   modes.forEach(b=>{
     const on=(b.dataset.mode==='exploded')===open;
     b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on));
@@ -245,7 +303,7 @@ async function init(){
   studio(renderer);
   await loadRobot();
   flipButton.onclick=()=>{if(!flipButton.disabled){launch(true);request()}};
-  stage.onclick=()=>setMode(!open);
+  bindRotation();
   modes.forEach(b=>b.onclick=()=>setMode(b.dataset.mode==='exploded'));
   pause.onclick=()=>setPause(!paused);
   motion.addEventListener('change',()=>setPause(motion.matches));
