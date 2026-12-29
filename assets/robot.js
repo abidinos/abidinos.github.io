@@ -66,7 +66,7 @@ function gradient(){
 const map=gradient();
 const glow=new T.SpriteMaterial({map,color:0x56efff,transparent:true,depthWrite:false,blending:T.AdditiveBlending});
 // Large luminous panels give the paint and machined edges real reflections.
-function studio(renderer){
+function studio(renderer,sceneForLight=scene){
   const room=new T.Scene();
   room.background=new T.Color(0x23334b);
   for(const [x,y,z,w,h,power] of [[-20,14,12,12,23,5],[15,8,18,5,24,3],[0,23,-6,32,11,4],[0,-14,12,24,3,.8],[10,4,-18,8,22,6],[-15,1,-12,6,18,3]]){
@@ -74,8 +74,8 @@ function studio(renderer){
     card.lookAt(0,0,0);
   }
   const pm=new T.PMREMGenerator(renderer);
-  scene.environment=pm.fromScene(room,.04,.1,70,{size:128}).texture;
-  scene.environmentIntensity=.69;
+  sceneForLight.environment=pm.fromScene(room,.04,.1,70,{size:128}).texture;
+  sceneForLight.environmentIntensity=.69;
   pm.dispose();
   room.children.forEach(m=>{m.geometry.dispose();m.material.dispose()});
 }
@@ -150,38 +150,55 @@ function resize(){
 }
 const flipButton=document.querySelector('#flip');
 let stunt=null,nextJump=3.6,sequence=0,spinTime=0;
-let pointer=null, suppressClick=false, manualYaw=null, hold=0;
+let pointer=null, suppressClick=false, manualYaw=null;
+let releaseAt=0;
+function resumeOrbit(){
+  manualYaw=null;releaseAt=0;last=0;request();
+}
+function scheduleReturn(){
+  releaseAt=performance.now()+1000;
+  request();
+}
 function turnTo(yaw){
   manualYaw=yaw;
-  hold=5;
-  request();
+  scheduleReturn();
 }
 function bindRotation(){
   stage.addEventListener('pointerdown',event=>{
     if(!event.isPrimary||event.button!==0||pointer)return;
+    releaseAt=Infinity;
     suppressClick=false;
     pointer={id:event.pointerId,x:event.clientX,yaw:root.rotation.y};
-    stage.setPointerCapture(event.pointerId);
+    try{stage.setPointerCapture(event.pointerId)}catch{}
   });
-  stage.addEventListener('pointermove',event=>{
+  function move(event){
     if(event.pointerId!==pointer?.id)return;
     const dx=event.clientX-pointer.x;
-    if(!suppressClick&&Math.abs(dx)<6)return;
+    if(!suppressClick&&Math.abs(dx)<3)return;
     suppressClick=true;
     stage.classList.add('dragging');
     turnTo(pointer.yaw+dx*2*Math.PI/stage.clientWidth);
-  });
+  }
+  stage.addEventListener('pointermove',move);
   function release(event){
+    if(event.type==='pointerup')move(event);
     if(event.pointerId!==pointer?.id)return;
     if(event.type==='pointerup'&&event.pointerType==='touch'&&!suppressClick){
       suppressClick=true;
       setMode(!open);
     }
-    pointer=null;
+    pointer=null;scheduleReturn();
     stage.classList.remove('dragging');
     last=0;request();
   }
   for(const type of ['pointerup','pointercancel','lostpointercapture'])stage.addEventListener(type,release);
+  const cancelDrag=()=>{
+    if(!pointer)return;
+    pointer=null;stage.classList.remove('dragging');scheduleReturn();
+  };
+  window.addEventListener('blur',cancelDrag);
+  window.addEventListener('pointerup',release);
+  document.addEventListener('visibilitychange',cancelDrag);
   stage.addEventListener('click',event=>{
     if(!suppressClick||event.detail===0)setMode(!open);
     suppressClick=false;
@@ -189,31 +206,17 @@ function bindRotation(){
   stage.addEventListener('keydown',event=>{
     if(!['ArrowLeft','ArrowRight','Home'].includes(event.key))return;
     event.preventDefault();
-    if(event.key==='Home'){manualYaw=null;request();return}
+    if(event.key==='Home'){resumeOrbit();return}
     turnTo((manualYaw??root.rotation.y)+(event.key==='ArrowRight'?1:-1)*Math.PI/12);
   });
 }
-function viewYaw(auto,dt){
-  if(manualYaw===null)return auto;
-  if(!pointer&&!paused&&!open){
-    hold-=dt;
-    if(hold<=0){
-      const delta=auto-manualYaw;
-      const arc=Math.atan2(Math.sin(delta),Math.cos(delta));
-      if(Math.abs(arc)<.003){manualYaw=null;return auto}
-      manualYaw+=arc*(1-Math.exp(-5*dt));
-    }
-  }
-  return manualYaw;
-}
-
 function launch(flip){
   stunt={age:0,flip,duration:flip?1.23:.74};
   flipButton.disabled=true;
 }
 function pose(dt,e){
   const idle=1-e;
-  if(!pointer&&manualYaw===null&&!motion.matches&&!paused&&!open&&!stunt&&e===0&&time>=nextJump)launch(sequence++%2===1);
+  if(!pointer&&manualYaw===null&&!paused&&!open&&!stunt&&e===0&&time>=nextJump)launch(sequence++%2===1);
   let lift=0,roll=0,compression=0,wide=0,tuck=0;
   if(stunt){
     const {duration,flip}=stunt;
@@ -230,8 +233,14 @@ function pose(dt,e){
     if(t>end+.6){stunt=null;nextJump=time+6.5;flipButton.disabled=open}
   }
   const spin=T.MathUtils.smootherstep(spinTime%17,9,12.4);
-  const yaw=(-.51+.13*Math.sin(time*.86))*(1+.54*wide)+(spin-Math.round(spin))*Math.PI*2;
-  root.rotation.set(roll,viewYaw(yaw*idle-.22*e,dt),0,'YXZ');
+  const yaw=(-.52+.23*Math.sin(time*.92))*(1+.54*wide)+(spin-Math.round(spin))*Math.PI*2;
+  const target=yaw*idle-.22*e;
+  if(performance.now()>=releaseAt&&!pointer&&!paused&&!open&&manualYaw!==null){
+    const delta=target-manualYaw,arc=Math.atan2(Math.sin(delta),Math.cos(delta));
+    if(Math.abs(arc)<.005){manualYaw=null;releaseAt=0}
+    else manualYaw+=arc*(1-Math.exp(-9*dt));
+  }
+  root.rotation.set(roll,manualYaw??target,0,'YXZ');
   root.position.y=lift-compression;
   head.position.set(0,5+14*e-.32*compression,3.5);
   head.rotation.y=idle*(1-wide)*(.28*Math.sin(time*1.21)+.13*Math.sin(time*2.2));
@@ -255,9 +264,9 @@ function pose(dt,e){
 function draw(now){
   frame=0;
   const dt=last?Math.min(.06,(now-last)/1000):0;last=now;
-  if(!pointer&&!paused&&!open&&amount===0&&manualYaw===null){
+  if(!pointer&&!paused&&!open&&amount===0){
     time+=dt;
-    if(!stunt)spinTime+=dt;
+    if(!stunt&&manualYaw===null)spinTime+=dt;
   }
   amount=motion.matches?Number(open):T.MathUtils.clamp(amount+(open&&!stunt?1:-1)*dt*1.15,0,1);
   const e=amount*amount*(3-2*amount),idle=1-e;
@@ -273,15 +282,15 @@ function draw(now){
   Object.assign(camera,{left:-half*aspect,right:half*aspect,top:half,bottom:-half});
   camera.position.set(0,19-9*e,100);camera.lookAt(0,1.2*e+6*wide,0);camera.updateProjectionMatrix();
   renderer.render(scene,camera);
-  flipButton.disabled=!!stunt||paused||motion.matches||open||amount>0;
+  flipButton.disabled=!!stunt||paused||open||amount>0;
   stage.classList.toggle('open',e>.94);
-  if(amount!==Number(open)||(!paused&&!open))request();
+  if(amount!==Number(open)||(!paused&&(!open||stunt)))request();
 }
 function setMode(value){
-  open=value;
-  if(!value)hold=0;
+  open=value;scheduleReturn();
+
   if(value&&paused&&stunt){stunt=null;nextJump=time+4}
-  flipButton.disabled=value||paused||motion.matches||amount>0;
+  flipButton.disabled=value||paused||amount>0;
   stage.setAttribute('aria-pressed',String(open));
   stage.setAttribute('aria-label',open?'Reassemble robot':'Show robot components');
   caption.textContent=open?'Drag to rotate · Click to reassemble · Illustrative Pi 5 and motors':'Drag to rotate · Click to explore';
@@ -292,14 +301,14 @@ function setMode(value){
   last=0;request();
 }
 function setPause(value){
-  paused=value;last=0;if(motion.matches||(paused&&open))stunt=null;
+  paused=value;scheduleReturn();last=0;if(paused&&open)stunt=null;
   pause.setAttribute('aria-pressed',String(value));
   pause.setAttribute('aria-label',value?'Resume robot animation':'Pause robot animation');
   pause.firstElementChild.classList.toggle('play',value);pause.lastElementChild.textContent=value?'PLAY':'PAUSE';request();
 }
 async function init(){
   renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true});
-  renderer.setPixelRatio(Math.min(Math.max(1.35,devicePixelRatio),2));
+  renderer.setPixelRatio(Math.min(devicePixelRatio,1.65));
   studio(renderer);
   await loadRobot();
   flipButton.onclick=()=>{if(!flipButton.disabled){launch(true);request()}};
@@ -308,7 +317,7 @@ async function init(){
   pause.onclick=()=>setPause(!paused);
   motion.addEventListener('change',()=>setPause(motion.matches));
   new ResizeObserver(resize).observe(stage);
-  new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;last=0;request()}).observe(stage);
+  new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;last=0;if(!visible){pointer=null;manualYaw=null;stage.classList.remove("dragging")}request()}).observe(stage);
   document.addEventListener('visibilitychange',()=>{last=0;request()});
   resize();setPause(paused);stage.dataset.ready='true';
 }
@@ -319,3 +328,5 @@ init().catch(err=>{
 });
 
 
+
+import './awakening.js';
